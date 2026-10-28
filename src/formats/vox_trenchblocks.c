@@ -568,19 +568,41 @@ static int tb_count_csv_layers_found(const image_t *image, const char *csv)
     return n;
 }
 
-/* Merge every visible layer whose name is not listed in csv into out. */
+/* Linked-list order is bottom → top (panel draws with DL_FOREACH_REVERSE).
+ * Index of the topmost layer named in csv, or -1 if none. */
+static int tb_topmost_csv_layer_index(const image_t *image, const char *csv)
+{
+    const layer_t *layer;
+    int i = 0, best = -1;
+
+    DL_FOREACH(image->layers, layer) {
+        if (tb_layer_name_in_csv(csv, layer->name))
+            best = i;
+        i++;
+    }
+    return best;
+}
+
+/* Merge visible layers stacked above every LayersPlayerSpawn entry.
+ * Layers at or below the topmost listed layer (e.g. water under Terrain)
+ * do not occlude SpawnRed/SpawnBlue. */
 static volume_t *tb_build_blocking_volume(const image_t *image, const char *csv)
 {
     volume_t *out;
     const layer_t *layer;
+    int i = 0, topmost;
 
     out = volume_new();
     if (!out) return NULL;
+    topmost = tb_topmost_csv_layer_index(image, csv);
+    if (topmost < 0) return out;
+
     DL_FOREACH(image->layers, layer) {
-        if (tb_layer_name_in_csv(csv, layer->name)) continue;
-        if (!layer_effectively_visible(image, layer)) continue;
-        if (!layer->volume) continue;
-        volume_merge(out, layer->volume, MODE_OVER, NULL);
+        if (i > topmost) {
+            if (layer_effectively_visible(image, layer) && layer->volume)
+                volume_merge(out, layer->volume, MODE_OVER, NULL);
+        }
+        i++;
     }
     return out;
 }
