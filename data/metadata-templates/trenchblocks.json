@@ -41,22 +41,36 @@
 			"name": "FlagRed",
 			"type": "Point2D",
 			"color": [255, 0, 0, 255],
-			"default": [300, 255]
+			"default": [200, 255]
 		}, {
 			"name": "SpawnRed",
 			"type": "Group",
-			"default_child_type": "Point2D",
-			"color": [200, 50, 50, 255]
+			"default_child_type": "Zone2D",
+			"color": [200, 50, 50, 255],
+			"children": [
+				{
+					"name": "SpawnRed.1",
+					"type": "Zone2D",
+					"default": { "min": [80, 235], "max": [120, 275] }
+				}
+			]
 		}, {
 			"name": "FlagBlue",
 			"type": "2DPoint",
 			"color": [0, 0, 255, 255],
-			"default": [200, 255]
+			"default": [300, 255]
 		}, {
 			"name": "SpawnBlue",
 			"type": "Group",
-			"default_child_type": "Point2D",
-			"color": [50, 50, 200, 255]
+			"default_child_type": "Zone2D",
+			"color": [50, 50, 200, 255],
+			"children": [
+				{
+					"name": "SpawnBlue.1",
+					"type": "Zone2D",
+					"default": { "min": [380, 235], "max": [420, 275] }
+				}
+			]
 		}, {
 			"name": "PickupHealth",
 			"type": "Group",

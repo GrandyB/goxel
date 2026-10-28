@@ -78,6 +78,23 @@ static bool type_from_json_string(const char *s, custom_object_type_t *out)
     return false;
 }
 
+static bool read_int_coords(json_value *jv, int *out, unsigned int n)
+{
+    unsigned int i;
+    if (!jv || jv->type != json_array || jv->u.array.length < n || !out)
+        return false;
+    for (i = 0; i < n; i++) {
+        json_value *e = jv->u.array.values[i];
+        if (e->type == json_integer)
+            out[i] = (int)e->u.integer;
+        else if (e->type == json_double)
+            out[i] = (int)e->u.dbl;
+        else
+            return false;
+    }
+    return true;
+}
+
 static bool apply_template_default(image_t *img, custom_object_t *obj,
                                    json_value *jv)
 {
@@ -123,44 +140,54 @@ static bool apply_template_default(image_t *img, custom_object_t *obj,
         return false;
     case CUSTOM_OBJ_POINT_2D:
     case CUSTOM_OBJ_POINT_3D:
-        if (jv->type != json_array) return false;
         {
             int display[3] = {0, 0, 0};
-            if (jv->u.array.length >= 1) {
-                json_value *e = jv->u.array.values[0];
-                if (e->type == json_integer)
-                    display[0] = (int)e->u.integer;
-                else if (e->type == json_double)
-                    display[0] = (int)e->u.dbl;
-            }
-            if (jv->u.array.length >= 2) {
-                json_value *e = jv->u.array.values[1];
-                if (e->type == json_integer)
-                    display[1] = (int)e->u.integer;
-                else if (e->type == json_double)
-                    display[1] = (int)e->u.dbl;
-            }
-            if (obj->type == CUSTOM_OBJ_POINT_3D && jv->u.array.length >= 3) {
-                json_value *e = jv->u.array.values[2];
-                if (e->type == json_integer)
-                    display[2] = (int)e->u.integer;
-                else if (e->type == json_double)
-                    display[2] = (int)e->u.dbl;
-            }
+            unsigned int n = (obj->type == CUSTOM_OBJ_POINT_3D) ? 3u : 2u;
+            if (!read_int_coords(jv, display, n))
+                return false;
             custom_object_display_to_world(img, display, obj->p0);
             if (obj->type == CUSTOM_OBJ_POINT_2D) {
                 image_z_range(img, &z0, &z1);
                 obj->p0[2] = z0;
             }
         }
-        return jv->u.array.length >=
-               (obj->type == CUSTOM_OBJ_POINT_3D ? 3u : 2u);
+        return true;
+    case CUSTOM_OBJ_ZONE_2D:
+    case CUSTOM_OBJ_ZONE_3D:
+        if (jv->type != json_object) return false;
+        {
+            json_value *jmin = json_obj_get(jv, "min");
+            json_value *jmax = json_obj_get(jv, "max");
+            int dmin[3] = {0, 0, 0};
+            int dmax[3] = {0, 0, 0};
+            unsigned int n = (obj->type == CUSTOM_OBJ_ZONE_3D) ? 3u : 2u;
+            if (!read_int_coords(jmin, dmin, n) ||
+                !read_int_coords(jmax, dmax, n))
+                return false;
+            custom_object_display_to_world(img, dmin, obj->p0);
+            custom_object_display_to_world(img, dmax, obj->p1);
+            if (obj->type == CUSTOM_OBJ_ZONE_2D) {
+                image_z_range(img, &z0, &z1);
+                obj->p0[2] = z0;
+                obj->p1[2] = z1;
+            }
+            normalize_corners(obj->p0, obj->p1);
+            if (obj->type == CUSTOM_OBJ_ZONE_2D) {
+                obj->p0[2] = z0;
+                obj->p1[2] = z1;
+            }
+        }
+        return true;
     default:
         return false;
     }
 }
 
-static bool parse_template_entry(json_value *entry, image_t *img)
+static bool parse_template_entry(json_value *entry, image_t *img,
+                                 custom_object_t *parent);
+
+static bool parse_template_entry(json_value *entry, image_t *img,
+                                 custom_object_t *parent)
 {
     json_value *jv;
     custom_object_type_t type;
@@ -185,6 +212,10 @@ static bool parse_template_entry(json_value *entry, image_t *img)
         LOG_W("Unknown metadata template type: %s", type_str);
         return false;
     }
+    if (parent && type == CUSTOM_OBJ_GROUP) {
+        LOG_W("Nested groups are not supported (%s)", name);
+        return false;
+    }
     jv = json_obj_get(entry, "color");
     if (jv && json_read_u8_rgba(jv, color))
         has_color = true;
@@ -195,7 +226,7 @@ static bool parse_template_entry(json_value *entry, image_t *img)
     jv = json_obj_get(entry, "lock_child_types_to_default");
     if (jv && jv->type == json_boolean)
         lock_child_types_to_default = jv->u.boolean;
-    obj = custom_object_add_to_group(img, NULL, type);
+    obj = custom_object_add_to_group(img, parent, type);
     if (!obj) return false;
 
     snprintf(obj->name, sizeof(obj->name), "%s", name);
@@ -226,6 +257,20 @@ static bool parse_template_entry(json_value *entry, image_t *img)
     jv = json_obj_get(entry, "default");
     if (jv && !apply_template_default(img, obj, jv))
         LOG_W("Invalid default value for %s", name);
+
+    jv = json_obj_get(entry, "children");
+    if (jv) {
+        if (type != CUSTOM_OBJ_GROUP) {
+            LOG_W("Ignoring children on non-group %s", name);
+        } else if (jv->type != json_array) {
+            LOG_W("Invalid children array for %s", name);
+        } else {
+            for (i = 0; i < jv->u.array.length; i++) {
+                if (!parse_template_entry(jv->u.array.values[i], img, obj))
+                    LOG_W("Invalid child in group %s", name);
+            }
+        }
+    }
     return true;
 }
 
@@ -258,7 +303,7 @@ bool custom_objects_load_template_json(const char *path, image_t *img)
     }
     custom_objects_free_list(&img->custom_objects);
     for (i = 0; i < metadata->u.array.length; i++) {
-        if (!parse_template_entry(metadata->u.array.values[i], img))
+        if (!parse_template_entry(metadata->u.array.values[i], img, NULL))
             ok = false;
     }
     json_value_free(root);

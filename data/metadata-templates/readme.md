@@ -47,9 +47,10 @@ array describes one item to create.
 | -------------------- | ----------------------- | ----------- |
 | `color`              | Points, zones, groups   | Row and map tint as `[R, G, B]` or `[R, G, B, A]` (uint8, 0-255). If omitted, a random colour is chosen. |
 | `options`            | Enum                    | Array of option labels (max 32 options, 64 characters each). |
-| `default`            | Text, Float, Color, Enum, Point2D, Point3D | Initial value when the template is loaded (see below). |
+| `default`            | Text, Float, Color, Enum, Point2D, Point3D, Zone2D, Zone3D | Initial value when the template is loaded (see below). |
 | `default_child_type` | Group                   | Default type for new children added with the group **+** button. Defaults to **2D Point** if omitted. |
 | `lock_child_types_to_default` | Group                   | When `true`, children cannot change type in the metadata panel. Defaults to `false`. |
+| `children`           | Group                   | Array of nested item objects created as children of this group. Nested groups are not supported. |
 
 Unknown fields are ignored. Invalid entries are skipped with a log warning; other items
 still load.
@@ -81,7 +82,8 @@ Type names are case-insensitive. Spaces, underscores, and hyphens are ignored, s
 | Enum     | option label or index | `"default": "Water"` or `"default": 0` |
 | Point2D  | `[x, y]`  | `"default": [20, 0]` - Z is set to the map floor. |
 | Point3D  | `[x, y, z]` | `"default": [10, 20, 5]` |
-| 2D/3D Zone | -       | Not supported in templates; zones start at the map centre with a small default size. |
+| Zone2D   | `{ "min": [x, y], "max": [x, y] }` | Inclusive corners in map coords. Z spans the full map height. |
+| Zone3D   | `{ "min": [x, y, z], "max": [x, y, z] }` | Inclusive corners in map coords. |
 
 Spatial coordinates use the **bottom-left block** of the image box as `(0, 0, 0)`.
 For a 512×512×64 map that block is at internal position `(-256, -256, -32)`; in metadata
@@ -93,13 +95,13 @@ the option by position (0-based).
 
 ## Groups
 
-Templates use a **flat** list. A group entry only creates the empty group; it does not
-define child items in JSON. After loading, use the group **+** button to add children.
+Top-level items are a flat list. A group may include a `children` array of the same
+item objects used at the top level (name, type, color, default, options). Nested
+groups are not allowed. After loading, use the group **+** button to add more children.
 The `default_child_type` field sets which type those children use by default.
 Set `lock_child_types_to_default` to `true` to prevent changing child types in the editor.
 
-Child items added in the editor inherit their parent group's colour unless they define
-their own `color`.
+Child items inherit their parent group's colour unless they define their own `color`.
 
 ## Example
 
