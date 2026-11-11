@@ -1140,6 +1140,15 @@ void image_delete_layer(image_t *img, layer_t *layer)
         }
     }
 
+    /* Drop Cursor-tool / brush preview refs before freeing. Focus+select
+     * leaves g_edit.layer on the layer; deleting then clicking visibility
+     * keeps the mouse on the panel so tool_iter never refreshes it. */
+    if (img == goxel.image) {
+        tool_cursor_forget_layers();
+        if (active_in_subtree)
+            tool_clear_preview();
+    }
+
     for (i = 0; i < n; i++)
         DL_DELETE(img->layers, nodes[i]);
 
@@ -1403,6 +1412,8 @@ void image_merge_visible_layers(image_t *img)
 {
     layer_t *layer, *other, *last = NULL;
     assert(img);
+    if (img == goxel.image)
+        tool_cursor_forget_layers();
     DL_FOREACH(img->layers, layer) {
         if (!layer_effectively_visible(img, layer)) continue;
         image_unclone_layer(img, layer);
@@ -1441,6 +1452,8 @@ void image_merge_layer_down(image_t *img) {
             if (layer_is_ancestor(img, previous, active_layer) ||
                 layer_is_ancestor(img, active_layer, previous))
                 break;
+            if (img == goxel.image)
+                tool_cursor_forget_layers();
             previous->visible = true;
             image_unclone_layer(img, previous);
             image_unclone_layer(img, layer);
@@ -1470,6 +1483,9 @@ static void image_delete_layer_descendants(image_t *img, layer_t *parent)
     assert(img && parent);
     n = collect_layer_subtree_checked(img, parent, nodes);
     if (n <= 1) return;
+
+    if (img == goxel.image)
+        tool_cursor_forget_layers();
 
     for (i = 0; i < n - 1; i++) {
         if (g_focused_layer_id == nodes[i]->id) {
@@ -1545,6 +1561,8 @@ void image_merge_layer_children(image_t *img, layer_t *parent)
     merge_target->collapsed = false;
 
     /* Delete every descendant; merge_target is nodes[n - 1]. */
+    if (img == goxel.image)
+        tool_cursor_forget_layers();
     for (i = 0; i < n - 1; i++) {
         if (g_focused_layer_id == nodes[i]->id) {
             g_focused_layer_id = 0;

@@ -109,6 +109,10 @@ void tool_cursor_set_pick_preview(layer_t *layer, const float label_pos[3]);
 void tool_cursor_flash_layer_bbox(layer_t *layer, double duration_sec);
 /* Drop in-progress cursor drag / viewport hover (e.g. panel selection change). */
 void tool_cursor_clear_edit(void);
+/* Drop every Cursor-tool layer pointer (edit, panel/pick/flash hover). Call
+ * before layer_delete on the live image so render paths never touch freed
+ * layers while the mouse is over UI (tool_iter skipped). */
+void tool_cursor_forget_layers(void);
 
 /* Drop idle tool_volume preview (brush/shape/etc.). Keep mid-stroke previews. */
 void tool_clear_preview(void);

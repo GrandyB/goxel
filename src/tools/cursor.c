@@ -613,6 +613,16 @@ void tool_cursor_clear_edit(void)
     g_viewport_hover = NULL;
 }
 
+void tool_cursor_forget_layers(void)
+{
+    tool_cursor_clear_edit();
+    g_panel_hover = NULL;
+    g_pick_preview = NULL;
+    g_pick_preview_has_label = false;
+    g_flash_preview = NULL;
+    g_flash_preview_until = 0;
+}
+
 void tool_cursor_set_panel_hover(layer_t *layer)
 {
     /* Ignore pointers that are no longer in the live layer list. */

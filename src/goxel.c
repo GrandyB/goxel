@@ -2031,10 +2031,12 @@ void goxel_toggle_focus_layer(layer_t *layer)
     if (!img || !layer) return;
     image_toggle_layer_focus(layer);
     if (image_get_focused_layer(img) == layer) {
-        if (img->active_layer != layer) {
+        if (img->active_layer != layer)
             img->active_layer = layer;
-            tool_cursor_clear_edit();
-        }
+        /* Always drop edit hover: focusing an already-selected layer used
+         * to skip clear_edit, so delete could leave a dangling g_edit.layer
+         * while the mouse stayed on the layers panel. */
+        tool_cursor_clear_edit();
     }
     tool_clear_preview();
 }
