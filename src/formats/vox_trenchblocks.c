@@ -607,6 +607,24 @@ static volume_t *tb_build_blocking_volume(const image_t *image, const char *csv)
     return out;
 }
 
+/* Merge visible layers named in LayersPlayerSpawn for spawn-surface height. */
+static volume_t *tb_build_spawn_surface_volume(const image_t *image,
+                                               const char *csv)
+{
+    volume_t *out;
+    const layer_t *layer;
+
+    out = volume_new();
+    if (!out) return NULL;
+    DL_FOREACH(image->layers, layer) {
+        if (!tb_layer_name_in_csv(csv, layer->name)) continue;
+        if (!layer_effectively_visible(image, layer) || !layer->volume)
+            continue;
+        volume_merge(out, layer->volume, MODE_OVER, NULL);
+    }
+    return out;
+}
+
 /* 1 = other layers have any solid voxel in this XY column. */
 static uint8_t *tb_build_xy_blocked(const volume_t *blocking,
                                     int xmin, int ymin, int sx, int sy)
@@ -663,6 +681,15 @@ static bool tb_xy_blocked_3d_exact(const volume_t *blocking,
     return false;
 }
 
+static bool tb_hm_column_empty(const int *hm, int xmin, int ymin,
+                               int sx, int sy, int x, int y)
+{
+    if (!hm) return false;
+    if (x < xmin || x >= xmin + sx || y < ymin || y >= ymin + sy)
+        return true;
+    return hm[(x - xmin) + (y - ymin) * sx] == INT_MIN;
+}
+
 static bool tb_stamp_column(const int *hm, int xmin, int ymin, int sx, int sy,
                             int x, int y, uint8_t index, int zmin,
                             int *zmax_excl_io, tb_stamp_t **stamps,
@@ -689,8 +716,11 @@ static bool tb_collect_stamps(const image_t *image, const int *hm,
     const custom_object_t *obj;
     const char *meta_name;
     const char *spawn_layers_csv;
+    const int *stamp_hm;
     volume_t *blocking = NULL;
+    volume_t *spawn_surface = NULL;
     uint8_t *xy_blocked = NULL;
+    int *spawn_hm = NULL;
     int index, x0, x1, y0, y1, z0, z1, x, y, z, cap = 0;
     bool ok = true;
 
@@ -712,6 +742,25 @@ static bool tb_collect_stamps(const image_t *image, const int *hm,
             xy_blocked = tb_build_xy_blocked(blocking, xmin, ymin, sx, sy);
             if (!xy_blocked) {
                 gui_alert("vox (Trenchblocks)", "Out of memory.");
+                volume_delete(blocking);
+                return false;
+            }
+            /* 2D SpawnRed/Blue sit on listed layers only, not merged map top. */
+            spawn_surface = tb_build_spawn_surface_volume(image,
+                                                          spawn_layers_csv);
+            if (!spawn_surface) {
+                gui_alert("vox (Trenchblocks)", "Out of memory.");
+                free(xy_blocked);
+                volume_delete(blocking);
+                return false;
+            }
+            spawn_hm = tb_build_heightmap(spawn_surface, xmin, ymin, sx, sy,
+                                          zmin, *zmax_excl_io);
+            volume_delete(spawn_surface);
+            spawn_surface = NULL;
+            if (!spawn_hm) {
+                gui_alert("vox (Trenchblocks)", "Out of memory.");
+                free(xy_blocked);
                 volume_delete(blocking);
                 return false;
             }
@@ -754,12 +803,17 @@ static bool tb_collect_stamps(const image_t *image, const int *hm,
             x1 = max(obj->p0[0], obj->p1[0]);
             y0 = min(obj->p0[1], obj->p1[1]);
             y1 = max(obj->p0[1], obj->p1[1]);
+            stamp_hm = (tb_is_player_spawn_meta(index) && spawn_hm) ? spawn_hm
+                                                                    : hm;
             for (y = y0; y <= y1; y++) {
                 for (x = x0; x <= x1; x++) {
                     if (tb_is_player_spawn_meta(index) &&
                         tb_xy_blocked_2d(xy_blocked, xmin, ymin, sx, sy, x, y))
                         continue;
-                    if (!tb_stamp_column(hm, xmin, ymin, sx, sy, x, y,
+                    if (tb_is_player_spawn_meta(index) && spawn_hm &&
+                        tb_hm_column_empty(spawn_hm, xmin, ymin, sx, sy, x, y))
+                        continue;
+                    if (!tb_stamp_column(stamp_hm, xmin, ymin, sx, sy, x, y,
                                          (uint8_t)index, zmin, zmax_excl_io,
                                          stamps, n_stamps, &cap)) {
                         ok = false;
@@ -784,7 +838,13 @@ static bool tb_collect_stamps(const image_t *image, const int *hm,
                 tb_xy_blocked_2d(xy_blocked, xmin, ymin, sx, sy,
                                  obj->p0[0], obj->p0[1]))
                 continue;
-            if (!tb_stamp_column(hm, xmin, ymin, sx, sy,
+            stamp_hm = (tb_is_player_spawn_meta(index) && spawn_hm) ? spawn_hm
+                                                                    : hm;
+            if (tb_is_player_spawn_meta(index) && spawn_hm &&
+                tb_hm_column_empty(spawn_hm, xmin, ymin, sx, sy,
+                                   obj->p0[0], obj->p0[1]))
+                continue;
+            if (!tb_stamp_column(stamp_hm, xmin, ymin, sx, sy,
                                  obj->p0[0], obj->p0[1], (uint8_t)index,
                                  zmin, zmax_excl_io, stamps, n_stamps, &cap)) {
                 ok = false;
@@ -795,6 +855,7 @@ static bool tb_collect_stamps(const image_t *image, const int *hm,
 
 done:
     free(xy_blocked);
+    free(spawn_hm);
     if (blocking) volume_delete(blocking);
     return ok;
 }
