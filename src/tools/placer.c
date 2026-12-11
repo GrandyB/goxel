@@ -146,6 +146,13 @@ typedef struct {
     uint32_t color_replace_stamp_seq;
     bool color_replace_defaults_done;
 
+    /* Hue / sat / lightness / contrast, same ranges as the colours filter.
+     * 0 on every slider is identity (no change). */
+    float color_adjust_hue;
+    float color_adjust_saturation;
+    float color_adjust_lightness;
+    float color_adjust_contrast;
+
 } tool_placer_t;
 
 
@@ -411,6 +418,74 @@ static void placer_color_replace_apply_defaults(tool_placer_t *placer)
     placer->color_replace_saturation = 0.5f;
     placer->color_replace_brightness = 0.5f;
     placer->color_replace_rand_h = 0.f;
+    placer->color_adjust_hue = 0.f;
+    placer->color_adjust_saturation = 0.f;
+    placer->color_adjust_lightness = 0.f;
+    placer->color_adjust_contrast = 0.f;
+}
+
+static void placer_color_adjust_reset(tool_placer_t *placer)
+{
+    placer->color_adjust_hue = 0.f;
+    placer->color_adjust_saturation = 0.f;
+    placer->color_adjust_lightness = 0.f;
+    placer->color_adjust_contrast = 0.f;
+}
+
+static bool placer_color_adjust_is_identity(const tool_placer_t *placer)
+{
+    return placer->color_adjust_hue == 0.f &&
+           placer->color_adjust_saturation == 0.f &&
+           placer->color_adjust_lightness == 0.f &&
+           placer->color_adjust_contrast == 0.f;
+}
+
+static float placer_hue_mod(float x, float y)
+{
+    while (x < 0.f)
+        x += y;
+    return fmodf(x, y);
+}
+
+/* Contrast 0 => grey, 1 => original colour. Matches the colours filter. */
+static void placer_srgb_apply_contrast(uint8_t srgb[3], float contrast)
+{
+    float rgb[3];
+    int i;
+
+    srgb8_to_rgb(srgb, rgb);
+    for (i = 0; i < 3; i++) {
+        rgb[i] = (rgb[i] - 0.5f) * contrast + 0.5f;
+        rgb[i] = clamp(rgb[i], 0.0, 1.0);
+    }
+    rgb_to_srgb8(rgb, srgb);
+}
+
+/* Same transform as Hue / Saturation / Lightness / Contrast. */
+static void placer_stamp_apply_color_adjust(tool_placer_t *placer,
+                                            volume_t *stamp)
+{
+    volume_iterator_t iter;
+    int pos[3];
+    uint8_t vox[4];
+    float hsl[3];
+
+    if (!stamp || placer_color_adjust_is_identity(placer))
+        return;
+
+    iter = volume_get_iterator(stamp,
+                               VOLUME_ITER_VOXELS | VOLUME_ITER_SKIP_EMPTY);
+    while (volume_iter(&iter, pos)) {
+        volume_get_at(stamp, &iter, pos, vox);
+        srgb8_to_hsl(vox, hsl);
+        hsl[0] = placer_hue_mod(hsl[0] + placer->color_adjust_hue, 360.f);
+        hsl_move_value(&hsl[1], placer->color_adjust_saturation / 100.f);
+        hsl_move_value(&hsl[2], placer->color_adjust_lightness / 100.f);
+        hsl_to_srgb8(hsl, vox);
+        placer_srgb_apply_contrast(
+            vox, placer->color_adjust_contrast / 100.f + 1.f);
+        volume_set_at(stamp, &iter, pos, vox);
+    }
 }
 
 static void placer_color_replace_reseed(tool_placer_t *placer)
@@ -485,7 +560,8 @@ static void post_import(tool_placer_t *placer)
     placer_reset_scale(placer);
 }
 
-/* Stamp ready to place: imported volume + colour replace + preview scale. */
+/* Stamp ready to place: imported volume + colour replace + colour adjust
+ * + preview scale. */
 static volume_t *placer_make_stamp(tool_placer_t *placer)
 {
     volume_t *stamp;
@@ -497,6 +573,7 @@ static volume_t *placer_make_stamp(tool_placer_t *placer)
         return NULL;
     if (placer->color_replace_mode != PLACER_CR_NONE)
         placer_stamp_apply_color_replace(placer, stamp);
+    placer_stamp_apply_color_adjust(placer, stamp);
     placer_stamp_preview_scale(placer, stamp);
     return stamp;
 }
@@ -1376,6 +1453,26 @@ static int gui(tool_t *tool)
         if (placer->color_replace_mode == PLACER_CR_RANDOM) {
             if (gui_button("Re-seed", -1, 0))
                 placer_color_replace_reseed(placer);
+        }
+
+        if (slider_float("Hue##placer_adjust", &placer->color_adjust_hue,
+                         -180., +180., "%.1f"))
+            placer->color_replace_stamp_seq++;
+        if (slider_float("Lightness##placer_adjust",
+                         &placer->color_adjust_lightness,
+                         -100., +100., "%.1f"))
+            placer->color_replace_stamp_seq++;
+        if (slider_float("Saturation##placer_adjust",
+                         &placer->color_adjust_saturation,
+                         -100., +100., "%.1f"))
+            placer->color_replace_stamp_seq++;
+        if (slider_float("Contrast##placer_adjust",
+                         &placer->color_adjust_contrast,
+                         -100., +100., "%.1f"))
+            placer->color_replace_stamp_seq++;
+        if (gui_button("Reset##placer_adjust", -1, 0)) {
+            placer_color_adjust_reset(placer);
+            placer->color_replace_stamp_seq++;
         }
     }
     gui_section_end();
