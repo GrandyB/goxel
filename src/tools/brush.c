@@ -60,7 +60,18 @@ typedef struct {
         gesture3d_t hover;
     } gestures;
 
+    /* Shift+Alt line: 0 = Keep Z line, 1 = Droopy line. */
+    int shift_line_mode;
+    /* Midpoint sag as a percent of the 3D line length. */
+    int line_droop;
+    bool line_droop_inited;
+
 } tool_brush_t;
+
+enum {
+    BRUSH_SHIFT_LINE_KEEP_Z = 0,
+    BRUSH_SHIFT_LINE_DROOPY = 1,
+};
 
 static bool check_can_skip(tool_brush_t *brush, const cursor_t *curs,
                            int mode)
@@ -199,6 +210,111 @@ static void get_box3(const float p0[3], const float p1[3], const float n[3],
     mat4_copy(box, out);
 }
 
+static void brush_line_init(tool_brush_t *brush)
+{
+    if (!brush->line_droop_inited) {
+        brush->line_droop = 10;
+        brush->line_droop_inited = true;
+    }
+    brush->line_droop = clamp(brush->line_droop, 0, 100);
+}
+
+static bool brush_shift_alt_droopy(const tool_brush_t *brush, bool shift, bool alt)
+{
+    return shift && alt && brush->shift_line_mode == BRUSH_SHIFT_LINE_DROOPY;
+}
+
+/* Parabola in the vertical plane: midpoint hangs by droop% of the chord. */
+static void brush_droop_point(const float a[3], const float b[3],
+                              float t, int droop, float out[3])
+{
+    float sag;
+
+    vec3_mix(a, b, t, out);
+    sag = (droop / 100.f) * vec3_dist(a, b) * 4.f * t * (1.f - t);
+    out[2] -= sag;
+}
+
+static void brush_stamp_at(tool_brush_t *brush, painter_t *painter,
+                           const float pos[3], float r_x, float r_y, float r_z,
+                           bool surface_paint_mode, float box[4][4])
+{
+    if (surface_paint_mode) {
+        volume_brush_surface_stamp(brush->delta, brush->volume_orig,
+                                   painter, pos, r_x, r_y, MODE_MAX);
+    } else {
+        get_box3(pos, NULL, brush->stroke_normal, r_x, r_y, r_z, NULL, box);
+        volume_op(brush->delta, painter, box);
+    }
+}
+
+static void brush_paint_droopy_line(tool_brush_t *brush, painter_t *painter,
+                                    const float target[3],
+                                    float r_x, float r_y, float r_z,
+                                    float spacing, bool surface_paint_mode)
+{
+    float box[4][4];
+    float pos[3], prev[3];
+    float chord, path_len;
+    int nb, i;
+    int droop = brush->line_droop;
+    const shape_t *saved_shape = painter->shape;
+    bool sphere_tube;
+
+    chord = vec3_dist(brush->start_pos, target);
+    /* Extra samples: the sagging path is longer than the chord. */
+    path_len = chord * (1.f + 2.f * (float)droop / 100.f);
+    nb = (int)ceil(path_len / spacing);
+    nb = max(nb, 1);
+
+    sphere_tube = !surface_paint_mode && painter->shape == &shape_sphere &&
+                  !(r_x <= 0.5f && r_y <= 0.5f);
+
+    if (sphere_tube) {
+        painter->shape = &shape_cylinder;
+        brush_droop_point(brush->start_pos, target, 0.f, droop, prev);
+        for (i = 1; i <= nb; i++) {
+            brush_droop_point(brush->start_pos, target, (float)i / nb, droop, pos);
+            if (vec3_dist(prev, pos) > 0.f) {
+                get_box3(prev, pos, brush->stroke_normal,
+                         r_x, r_y, r_z, NULL, box);
+                volume_op(brush->delta, painter, box);
+            }
+            vec3_copy(pos, prev);
+        }
+        painter->shape = saved_shape;
+        return;
+    }
+
+    if (r_x <= 0.5f && r_y <= 0.5f)
+        painter->shape = &shape_cube;
+    for (i = 0; i <= nb; i++) {
+        brush_droop_point(brush->start_pos, target, (float)i / nb, droop, pos);
+        brush_stamp_at(brush, painter, pos, r_x, r_y, r_z,
+                       surface_paint_mode, box);
+    }
+    if (r_x <= 0.5f && r_y <= 0.5f)
+        painter->shape = saved_shape;
+}
+
+static void brush_preview_droopy_line(tool_brush_t *brush, const float target[3])
+{
+    float a[3], b[3];
+    float chord;
+    int n, i;
+
+    chord = vec3_dist(brush->start_pos, target);
+    n = (int)ceil(chord);
+    n = clamp(n, 8, 64);
+    brush_droop_point(brush->start_pos, target, 0.f, brush->line_droop, a);
+    for (i = 1; i <= n; i++) {
+        brush_droop_point(brush->start_pos, target, (float)i / n,
+                          brush->line_droop, b);
+        render_line(&goxel.rend, a, b, NULL, 0);
+        vec3_copy(b, a);
+    }
+}
+
 
 static int on_drag(gesture3d_t *gest, void *user)
 {
@@ -218,8 +334,13 @@ static int on_drag(gesture3d_t *gest, void *user)
     bool surface_paint_mode;
 
     float target[3];
+    bool droopy;
+
+    brush_line_init(brush);
+    droopy = brush_shift_alt_droopy(brush, shift, alt);
     vec3_copy(curs->pos, target);
-    if (alt) {
+    /* Droopy Shift+Alt keeps the click height; other Alt strokes lock Z. */
+    if (alt && !droopy) {
         target[2] = brush->start_pos[2];
     }
 
@@ -270,7 +391,10 @@ static int on_drag(gesture3d_t *gest, void *user)
                                  : max(0.7f, min3(r_x, r_y, r_z));
 
     // Shift+click: connect previous stroke end → target.
-    if (gest->state == GESTURE_BEGIN && shift) {
+    if (gest->state == GESTURE_BEGIN && shift && droopy) {
+        brush_paint_droopy_line(brush, &painter, target, r_x, r_y, r_z,
+                                spacing, surface_paint_mode);
+    } else if (gest->state == GESTURE_BEGIN && shift) {
         if (r_x <= 0.5f && r_y <= 0.5f) {
             // 1×1 footprint: stamp cubes so stepped paths stay solid.
             painter.shape = &shape_cube;
@@ -402,15 +526,22 @@ static int on_hover(gesture3d_t *gest, void *user)
 
     if (shift) {
         float target[3];
+        bool droopy;
+
+        brush_line_init(brush);
+        droopy = brush_shift_alt_droopy(brush, shift, alt);
         vec3_copy(curs->pos, target);
-        if (alt) {
+        if (alt && !droopy) {
             target[2] = brush->start_pos[2];
         }
 
         float diff[3];
         vec3_sub(brush->start_pos, target, diff);
         goxel_set_help_text("Line drawing mode - distance: [%.0f/%.0f/%.0f] (%0.1f)", diff[0], diff[1], diff[2], sqrtf(diff[0]*diff[0] + diff[1]*diff[1] + diff[2]*diff[2]));
-        render_line(&goxel.rend, brush->start_pos, target, NULL, 0);
+        if (droopy)
+            brush_preview_droopy_line(brush, target);
+        else
+            render_line(&goxel.rend, brush->start_pos, target, NULL, 0);
     }
 
     if (goxel.tool_volume && check_can_skip(brush, curs, painter->mode))
@@ -442,6 +573,8 @@ static int iter(tool_t *tool, const painter_t *painter,
     // XXX: for the moment we force rounded positions for the brush tool
     // to make things easier.
     curs->snap_mask |= SNAP_ROUNDED;
+
+    brush_line_init(brush);
 
     if (!brush->volume_orig)
         brush->volume_orig = volume_copy(goxel.image->active_layer->volume);
@@ -488,8 +621,9 @@ static int iter(tool_t *tool, const painter_t *painter,
 static int gui(tool_t *tool)
 {
     bool is_paint_mode = (goxel.painter.mode == MODE_PAINT);
+    tool_brush_t *brush = (tool_brush_t *)tool;
 
-    (void)tool;
+    brush_line_init(brush);
 
     if (is_paint_mode && goxel.brush_surface_paint)
         tool_gui_radius_xy();
@@ -519,6 +653,22 @@ static int gui(tool_t *tool)
 
     tool_gui_shape(NULL);
     tool_gui_symmetry();
+
+    if (gui_section_begin("Line", GUI_SECTION_COLLAPSABLE_CLOSED)) {
+        gui_text("Shift+Alt behavior:");
+        gui_combo("Mode", &brush->shift_line_mode, (const char *[]) {
+            "Keep Z line", "Droopy line"
+        }, 2);
+        gui_tooltip_if_hovered(
+            "Shift+Alt line: keep the start Z, or hang a rope between clicks");
+        if (brush->shift_line_mode == BRUSH_SHIFT_LINE_DROOPY) {
+            gui_input_int("Droop", &brush->line_droop, 0, 100);
+            gui_tooltip_if_hovered(
+                "Sag at the middle, as a percent of the line length");
+            brush->line_droop = clamp(brush->line_droop, 0, 100);
+        }
+    }
+    gui_section_end();
     return 0;
 }
 
